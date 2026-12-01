@@ -50,6 +50,7 @@
 
 #include "qxltool.h"
 #include "q40card.h"
+#include "qubide.h"
 
 #define LINSIZ (256)
 
@@ -2643,6 +2644,7 @@ static void ShowCmdHelp()
     char *txt[] =
     {
         "Usage: qxltool [-W] [-w] [-h] [QXL_FILE] [params]",
+        "       qxltool -q [-c COMMAND] IMAGE[#PARTITION]",
         "If QXL_FILE is not defined on the command line, then the environment",
         "variable is named QXL_FILE is used",
         "",
@@ -2685,12 +2687,28 @@ static void ShowCmdHelp()
 }
 
 
+static char *read_qubide_command(void)
+{
+    char command[LINSIZ];
+
+#ifdef HAVE_LIBREADLINE
+    if (isatty(fileno(stdin))) {
+        char *line = readline("qubide> ");
+        if (line && *line)
+            add_history(line);
+        return line;
+    }
+#endif
+    return READLINE("qubide> ", command) ? strdup(command) : NULL;
+}
+
 int main (int ac, char **av)
 {
 
     char *fn;
     int c;
     int defmod = O_RDONLY | O_BINARY;
+    int qubide = 0;
     char *lcmd = NULL;
     
     QXL *qxl = malloc (sizeof (QXL));
@@ -2698,10 +2716,13 @@ int main (int ac, char **av)
 #ifdef __unix__
     signal (SIGPIPE, SIG_IGN);
 #endif
-    while ((c = getopt (ac, av, "wWc:")) != EOF)
+    while ((c = getopt (ac, av, "qwWc:")) != EOF)
     {
 	switch (c)
 	{
+            case 'q':
+                qubide = 1;
+                break;
             case 'W':
                 qxl->fmode = 1;
 	    case 'w':
@@ -2711,6 +2732,19 @@ int main (int ac, char **av)
                 lcmd = strdup(optarg);
                 break;
 	}
+    }
+
+    if (qubide) {
+        int status = 1;
+        if (defmod & O_RDWR)
+            fputs("QubIDE mode is read-only\n", stderr);
+        else if (ac - optind != 1)
+            fputs("Usage: qxltool -q [-c COMMAND] IMAGE[#PARTITION]\n", stderr);
+        else
+            status = qxqub_run(av[optind], lcmd, read_qubide_command);
+        free(lcmd);
+        free(qxl);
+        return status;
     }
 
     fn = defargs (*(av + optind));

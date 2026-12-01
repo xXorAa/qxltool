@@ -10,3 +10,24 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION
 WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 Jonathan Hudson		<jrhudson@bigfoot.com>
+
+QubIDE images
+-------------
+
+Use -q to browse a raw QubIDE or QL-SD image. Both QLW1 (big-endian)
+and LQ1W (word-swapped) images are detected automatically. Partition 1
+is the default. Append #N to the image path to select partition N.
+
+    qxltool -q disk.raw
+    qxltool -q -c info 'disk.raw#2'
+    qxltool -q -c 'cp boot > boot.bin' disk.raw
+
+The mode is read-only. Use info to see the volume and available partition
+numbers, ls for the current directory, lslr for a recursive listing, or
+dump for names only. Use cd with a directory name, .., or /, and pwd to
+show the current directory. QDOS names use underscores for directory
+prefixes. A leading / starts a lookup at the root.
+
+cat FILE writes the raw file payload to standard output. cp FILE > OUTPUT
+writes it to a new host file. Listings also support > OUTPUT. Output files
+must be new. Use quit to leave the interactive session.
