@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ported the remaining WIN commands to QubIDE, including directory
+  creation and removal, file deletion, ZIP extraction, cloning, partition
+  initialization, and access-mode changes. QubIDE imports can replace
+  existing files.
+
 - The `-c` option accepts semicolon-separated commands in one session.
 
 - WIN and QubIDE now share a command prompt, command parser, and `-c` syntax.

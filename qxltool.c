@@ -970,8 +970,9 @@ static char **openout(QXL *qxl, char *text, short flag, int qubide, char **outpu
             return NULL;
         }
         if (qubide) {
-            int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0666);
-            qxl->fp = fd < 0 ? NULL : fdopen(fd, "wb");
+            int binary = (flag & QX_TEXT) ? 0 : O_BINARY;
+            int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | binary, 0666);
+            qxl->fp = fd < 0 ? NULL : fdopen(fd, (flag & QX_TEXT) ? "w" : "wb");
             if (fd >= 0 && !qxl->fp) {
                 close(fd);
                 unlink(name);
@@ -1637,13 +1638,15 @@ static int zip_utime (const u_char * x, long xlen, time_t * t)
 
 /* Make QDOS directory qname[0..len) (relative to the current
    directory) unless it already exists */
-static void zip_mkdir (QXL * qxl, const char *qname, int len)
+static int zip_mkdir (QXL * qxl, struct qxqub *qubide, const char *qname, int len)
 {
     char dn[QLPATH_MAX + 1], *p = dn;
     QLDIR *d;
 
     memcpy (dn, qname, len);
     dn[len] = 0;
+    if (qubide)
+        return qxqub_zip_entry(qubide, dn, NULL, 0, 0, 0);
     if ((d = find_file (qxl, dn, 0xff, &qxl->curd, DO_RECURSE)) != NULL)
     {
 	free (d);
@@ -1653,10 +1656,11 @@ static void zip_mkdir (QXL * qxl, const char *qname, int len)
 	fprintf (qxl->fp, "  creating: %s\n", dn);
 	qmkdir (qxl, 0, &p);
     }
+    return 0;
 }
 
 /* Extract the entry described by central directory record ce */
-static int zip_extract (QXL * qxl, FILE * zf, const u_char * ce)
+static int zip_extract (QXL * qxl, struct qxqub *qubide, FILE * zf, const u_char * ce)
 {
     char zname[256], qname[QLPATH_MAX + 1], sep[QLPATH_MAX + 1];
     u_char lh[30], *lx = NULL;
@@ -1688,7 +1692,7 @@ static int zip_extract (QXL * qxl, FILE * zf, const u_char * ce)
 
     /* QDOS name : directory separators and '.' become '_' */
     isdir = (nlen && zname[nlen - 1] == '/');
-    pre = (qxl->curd.nlen) ? qxl->curd.nlen + 1 : 0;
+    pre = qubide ? qxqub_prefix_length(qubide) : (qxl->curd.nlen ? qxl->curd.nlen + 1 : 0);
     for (s = zname; *s == '/'; s++)
 	;
     for (k = 0; *s && !(isdir && s[1] == 0); s++)
@@ -1709,14 +1713,11 @@ static int zip_extract (QXL * qxl, FILE * zf, const u_char * ce)
     /* Create any directories in the path */
     for (pre = 0; pre < k; pre++)
     {
-	if (sep[pre])
-	    zip_mkdir (qxl, qname, pre);
+	if (sep[pre] && zip_mkdir (qxl, qubide, qname, pre))
+	    return -1;
     }
     if (isdir)
-    {
-	zip_mkdir (qxl, qname, k);
-	return 0;
-    }
+        return zip_mkdir (qxl, qubide, qname, k);
 
     if (flags & 1)
     {
@@ -1814,7 +1815,9 @@ static int zip_extract (QXL * qxl, FILE * zf, const u_char * ce)
 	}
 
 	rewind (tf);
-	if ((rv = putfile (qxl, zname, qname, tf, flen, ftm, dspace)) == 0)
+        rv = qubide ? qxqub_zip_entry(qubide, qname, tf, flen, ftm, dspace) :
+                      putfile(qxl, zname, qname, tf, flen, ftm, dspace);
+	if (rv == 0)
 	{
 	    fprintf (qxl->fp, "  %s: %s -> %s", (method == 8) ?
 		     "inflating" : "extracting", zname, qname);
@@ -1828,19 +1831,21 @@ static int zip_extract (QXL * qxl, FILE * zf, const u_char * ce)
     return rv;
 }
 
-static int qunzip (QXL * qxl, short mflag, char **av)
+static int unzip_image (QXL * qxl, struct qxqub *qubide, char **av)
 {
     char *zfn = *av;
     FILE *zf;
     u_char *buf = NULL, *cd = NULL, *p, *e;
     long zsize, n;
     uint32_t cdoff, cdsize, nent, i;
-    int nok = 0, nbad = 0;
+    int nok = 0, nbad = 0, valid = 0;
 
-    if (zfn == NULL)
-	return -1;
+    if (!zfn || (qubide && av[1]))
+	return 1;
+    if (qubide && qxqub_check_archive(qubide, zfn))
+        return -1;
 
-    if ((qxl->mode & O_RDWR) != O_RDWR)
+    if (!qubide && (qxl->mode & O_RDWR) != O_RDWR)
     {
 	fputs ("read only filesystem\n", stderr);
 	return 0;
@@ -1849,7 +1854,7 @@ static int qunzip (QXL * qxl, short mflag, char **av)
     if ((zf = fopen (zfn, "rb")) == NULL)
     {
 	perror (zfn);
-	return 0;
+	return qubide ? -1 : 0;
     }
 
     /* Find the end of central directory record, allowing for a comment */
@@ -1861,13 +1866,11 @@ static int qunzip (QXL * qxl, short mflag, char **av)
 	fseek (zf, zsize - n, SEEK_SET) == 0 &&
 	fread (buf, 1, n, zf) == (size_t) n)
     {
-	for (p = buf + n - 22; p >= buf; p--)
-	{
-	    if (zrd32 (p) == 0x06054b50UL)
-		break;
-	}
-	if (p < buf)
-	    p = NULL;
+        for (long pos = n - 22; pos >= 0; pos--)
+            if (zrd32(buf + pos) == 0x06054b50UL) {
+                p = buf + pos;
+                break;
+            }
     }
 
     if (p == NULL)
@@ -1892,6 +1895,7 @@ static int qunzip (QXL * qxl, short mflag, char **av)
 	}
 	else
 	{
+            valid = 1;
 	    for (p = cd, e = cd + cdsize, i = 0; i < nent; i++)
 	    {
 		if (e - p < 46 || zrd32 (p) != 0x02014b50UL ||
@@ -1902,10 +1906,12 @@ static int qunzip (QXL * qxl, short mflag, char **av)
 		    nbad++;
 		    break;
 		}
-		if (zip_extract (qxl, zf, p) == 0)
+		if (zip_extract (qxl, qubide, zf, p) == 0)
 		    nok++;
 		else
 		    nbad++;
+                if (qubide && qxqub_write_failed(qubide))
+                    break;
 		p += 46 + zrd16 (p + 28) + zrd16 (p + 30) + zrd16 (p + 32);
 	    }
 	    fprintf (qxl->fp, "%s: %d entr%s extracted\n", zfn, nok,
@@ -1919,7 +1925,12 @@ static int qunzip (QXL * qxl, short mflag, char **av)
     free (cd);
     free (buf);
     fclose (zf);
-    return 0;
+    return qubide && (!valid || nbad) ? -1 : 0;
+}
+
+static int qunzip(QXL *qxl, short flag, char **args)
+{
+    return unzip_image(qxl, NULL, args);
 }
 
 static int version (QXL * qxl, short mflag, char **av)
@@ -2314,24 +2325,23 @@ static int qformat (QXL * qxl, short mflag, char **av)
 }
 
 
-static int qsystem (QXL * qxl, short mflag, char **av)
+static int qsystem(QXL *qxl, short flag, char **args)
 {
-    char cmd[1024], *c;
-
-    concatargs (av, cmd);
-
-    if (*cmd == 0)
-    {
-	if ((c = getenv (SHELL)))
-	{
-	    strcpy (cmd, c);
-	}
+    if (!args[0]) {
+        const char *shell = getenv(SHELL);
+        if (shell && *shell)
+            system(shell);
+        return 0;
     }
-
-    if (*cmd)
-    {
-	system (cmd);
-    }
+    size_t bytes = 1;
+    for (char **arg = args; *arg; arg++)
+        bytes += strlen(*arg) + 1;
+    char *command = malloc(bytes);
+    if (!command)
+        return -1;
+    concatargs(args, command);
+    system(command);
+    free(command);
     return 0;
 }
 
@@ -2581,30 +2591,30 @@ static const struct command {
     {"cat", qcp, QX_OPEN | QX_QUB_OUTPUT, QUB_CP},
     {"cp", qcp, QX_OPEN | QX_QUB_OUTPUT, QUB_CP},
 #ifdef NEED_DOS_FUNCTIONS
-    {"tcat", qcp, QX_TEXT | QX_OPEN, QUB_UNSUPPORTED},
-    {"tcp", qcp, QX_TEXT | QX_OPEN, QUB_UNSUPPORTED},
-    {"twr", qwrite, QX_TEXT | QX_OPEN, QUB_UNSUPPORTED},
+    {"tcat", qcp, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_CP},
+    {"tcp", qcp, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_CP},
+    {"twr", qwrite, QX_TEXT | QX_OPEN, QUB_TWR},
 #endif
     {"info", qinfo, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_INFO},
     {"quit", NULL, 0, QUB_QUIT},
     {"exit", NULL, 0, QUB_QUIT},
-    {"init", qinit, QX_OPEN, QUB_UNSUPPORTED},
+    {"init", qinit, QX_OPEN, QUB_INIT},
     {"wr", qwrite, QX_OPEN, QUB_WR},
-    {"unzip", qunzip, QX_OPEN, QUB_UNSUPPORTED},
-    {"rmdir", qrmdir, QX_OPEN, QUB_UNSUPPORTED},
-    {"rm", qrm, QX_OPEN, QUB_UNSUPPORTED},
-    {"mkdir", qmkdir, QX_OPEN, QUB_UNSUPPORTED},
+    {"unzip", qunzip, QX_OPEN, QUB_UNZIP},
+    {"rmdir", qrmdir, QX_OPEN, QUB_RMDIR},
+    {"rm", qrm, QX_OPEN, QUB_RM},
+    {"mkdir", qmkdir, QX_OPEN, QUB_MKDIR},
     {"version", version, QX_QUB_OUTPUT, QUB_COMMON},
     {"help", NULL, QX_QUB_OUTPUT, QUB_COMMON},
     {"open", qxlopen, 0, QUB_OPEN},
     {"close", qclose, QX_OPEN, QUB_CLOSE},
     {"format", qformat, 0, QUB_FORMAT},
-    {"shell", qsystem, 0, QUB_UNSUPPORTED},
-    {"clone", qclone, QX_OPEN, QUB_UNSUPPORTED},
-    {"RO", qromode, QX_OPEN, QUB_UNSUPPORTED},
-    {"RW", qrwmode, QX_OPEN, QUB_UNSUPPORTED},
+    {"shell", qsystem, 0, QUB_COMMON},
+    {"clone", qclone, QX_OPEN, QUB_CLONE},
+    {"RO", qromode, QX_OPEN, QUB_RO},
+    {"RW", qrwmode, QX_OPEN, QUB_RW},
 #ifdef mc68000
-    {"fix_geometry", qfixgeometry, 0, QUB_UNSUPPORTED},
+    {"fix_geometry", qfixgeometry, QX_OPEN, QUB_GEOMETRY},
 #endif
     {NULL, NULL, 0, QUB_UNSUPPORTED}
 };
@@ -2693,12 +2703,36 @@ static int execute_command(QXL *qxl, struct qxqub **session,
 
     if (!args)
         return -1;
-    if (qubide && cmd->qubide == QUB_COMMON && args[0]) {
+    if (qubide && cmd->qubide == QUB_COMMON && args[0] && cmd->win != qsystem) {
         result = 1;
     } else if (cmd->qubide == QUB_COMMON && !cmd->win) {
         command_help(qxl->fp, qubide);
     } else if (!qubide || cmd->qubide == QUB_COMMON) {
         result = cmd->win(qxl, cmd->flag & ~QX_QUB_OUTPUT, args);
+    } else if (cmd->qubide == QUB_RO || cmd->qubide == QUB_RW) {
+        if (args[0]) {
+            result = 1;
+        } else {
+            int writable = cmd->qubide == QUB_RW;
+            result = qxqub_set_mode(session, writable);
+            if (!result)
+                qxl->mode = (qxl->mode & ~O_RDWR) | (writable ? O_RDWR : O_RDONLY);
+        }
+    } else if (cmd->qubide == QUB_UNZIP) {
+        result = unzip_image(qxl, *session, args);
+#ifdef mc68000
+    } else if (cmd->qubide == QUB_GEOMETRY) {
+        char input[LINSIZ], *line;
+        if (args[0]) {
+            result = args[1] && !args[2] ? qxqub_geometry(*session, args[0], args[1], qxl->fp) : 1;
+        } else if ((line = READLINE("Secs/track : ", input)) != NULL) {
+            char *sectors = DUPCMD(line);
+            line = READLINE("Heads/cyl : ", input);
+            if (sectors && line)
+                result = qxqub_geometry(*session, sectors, line, qxl->fp);
+            free(sectors);
+        }
+#endif
     } else if (cmd->qubide == QUB_OPEN) {
         if (*session || !args[0] || args[1]) {
             fputs("Close the current image before opening another with open IMAGE[#PARTITION]\n", stderr);
