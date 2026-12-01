@@ -57,3 +57,8 @@ another QubIDE partition in the same session, use close followed by
 open IMAGE#PARTITION. The format IMAGE SIZE_MIB LABEL command can
 create a QubIDE image from the prompt. Close the current image first
 when force-formatting with -W.
+
+Pass several commands in one quoted -c argument to run them in order
+in the same session. Use semicolons between commands.
+
+    qxltool -q -c 'cd tools; ls; cat boot' disk.raw

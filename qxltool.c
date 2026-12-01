@@ -2624,6 +2624,7 @@ static void ShowCmdHelp()
     {
         "Usage: qxltool [-q] [-W] [-w] [-h] [-c COMMAND] [IMAGE[#PARTITION]] [params]",
         "WIN access is the default. Use -q with an image path for QubIDE access.",
+        "Separate commands passed to -c with semicolons.",
         "To create a QubIDE image, use: qxltool -q -w IMAGE SIZE_MIB LABEL",
         "",
         "For WIN access, the QXL_FILE environment variable supplies the default image path.",
@@ -2739,31 +2740,79 @@ static int execute_command(QXL *qxl, struct qxqub **session,
     return result;
 }
 
-static int run_commands(QXL *qxl, struct qxqub **session, const char *single)
+static void strip_command_comment(char *line, int batch)
+{
+    /* A partition suffix is part of a path. A standalone # ends the line. */
+    for (char *p = line; *p; p++) {
+        if (*p == '#' && (p == line || isspace((unsigned char)p[-1]) ||
+                          (batch && p[-1] == ';'))) {
+            *p = '\0';
+            break;
+        }
+    }
+}
+
+static int dispatch_card_command(char *name, char *text)
+{
+    char **args = malloc((strlen(text) + 2) * sizeof(*args));
+    if (!args) {
+        perror("Card command arguments");
+        return 1;
+    }
+    int count = 0;
+    args[count++] = name;
+    for (char *arg = strtok(text, " \t\r\n"); arg; arg = strtok(NULL, " \t\r\n"))
+        args[count++] = arg;
+    args[count] = NULL;
+    int result = qxcard_dispatch(count, args);
+    free(args);
+    return result;
+}
+
+static int run_commands(QXL *qxl, struct qxqub **session, const char *script)
 {
     int qubide = session != NULL;
     int status = 0;
+    char *batch = NULL, *next = NULL;
+
+    if (script) {
+        batch = strdup(script);
+        if (!batch)
+            return 1;
+        strip_command_comment(batch, 1);
+        next = batch;
+    }
 
     for (;;) {
-        char *line = single ? strdup(single) : read_command();
-        int result = 0;
+        char *line = batch ? next : read_command();
+        int result = 0, quit = 0, card = -1;
         if (!line) {
-            if (!single && !qubide && isatty(fileno(stdout)))
+            if (!batch && !qubide && isatty(fileno(stdout)))
                 fputs("quit\n", stdout);
-            return single ? 1 : status;
+            break;
+        }
+        if (batch) {
+            next = strchr(line, ';');
+            if (next)
+                *next++ = '\0';
+        } else {
+            strip_command_comment(line, 0);
         }
 
-        /* A partition suffix is part of a path. A standalone # starts a comment. */
-        for (char *p = line; *p; p++) {
-            if (*p == '#' && (p == line || isspace((unsigned char)p[-1]))) {
-                *p = '\0';
-                break;
-            }
-        }
         char *name = line + strspn(line, " \t\r\n");
         char *text = name + strcspn(name, " \t\r\n");
         if (*text)
             *text++ = '\0';
+        if (batch && !*name)
+            continue;
+        if (batch && !qubide && strncmp(name, "card", 4) == 0)
+            card = dispatch_card_command(name, text);
+        if (card >= 0) {
+            if (card && !status)
+                status = card;
+            continue;
+        }
+
         if (*name) {
             const struct command *cmd = commands;
             while (cmd->name && strcmp(cmd->name, name))
@@ -2773,11 +2822,11 @@ static int run_commands(QXL *qxl, struct qxqub **session, const char *single)
                 result = -1;
             } else if (cmd->qubide == QUB_QUIT) {
                 if (!qubide || text[strspn(text, " \t\r\n")] == '\0') {
-                    free(line);
-                    return status;
+                    quit = 1;
+                } else {
+                    fputs("Invalid argument(s)\n", stderr);
+                    result = -1;
                 }
-                fputs("Invalid argument(s)\n", stderr);
-                result = -1;
             } else if ((cmd->flag & QX_OPEN) && (qubide ? !*session : qxl->fd <= 0)) {
                 fputs("That command requires an open image\n", stderr);
                 result = -1;
@@ -2785,9 +2834,12 @@ static int run_commands(QXL *qxl, struct qxqub **session, const char *single)
                 result = execute_command(qxl, session, cmd, text);
             }
         }
-        free(line);
+        if (!batch)
+            free(line);
         if (qubide && result)
             status = 1;
+        if (quit || (qubide && qxqub_write_failed(*session)))
+            break;
         /* Retain the WIN protocol marker for callers that consume it. */
 #ifdef HAVE_LIBREADLINE
         if (!qubide && !isatty(fileno(stdout))) {
@@ -2797,9 +2849,9 @@ static int run_commands(QXL *qxl, struct qxqub **session, const char *single)
             fputs("EOM\b\b\b\n", stdout);
             fflush(stdout);
         }
-        if (single || (qubide && qxqub_write_failed(*session)))
-            return status;
     }
+    free(batch);
+    return status;
 }
 
 int main (int ac, char **av)
@@ -2809,7 +2861,7 @@ int main (int ac, char **av)
     int c;
     int defmod = O_RDONLY | O_BINARY;
     int qubide = 0;
-    char *lcmd = NULL;
+    const char *lcmd = NULL;
     
     QXL *qxl = malloc (sizeof (QXL));
     memset (qxl, 0, sizeof (QXL));
@@ -2829,7 +2881,7 @@ int main (int ac, char **av)
 		defmod = O_BINARY | O_RDWR;
 		break;
             case 'c':
-                lcmd = strdup(optarg);
+                lcmd = optarg;
                 break;
 	}
     }
@@ -2848,37 +2900,29 @@ int main (int ac, char **av)
             fputs("Use a QubIDE image path or give IMAGE SIZE_MIB LABEL to create one\n", stderr);
         }
         qxqub_close(session);
-        free(lcmd);
         free(qxl);
         return status;
     }
 
     fn = defargs (*(av + optind));
 
-    /* Q40/Q60 card subcommand dispatch: intercept before the QXL open path.
-       Supports both `qxltool cardinfo IMAGE` and `qxltool -c "cardinfo IMAGE"`. */
-    {
-        char *first = (ac - optind > 0) ? *(av + optind) : NULL;
-        if (lcmd == NULL && first && strncmp (first, "card", 4) == 0) {
-            int c = qxcard_dispatch (ac - optind, av + optind);
-            if (c >= 0)
-                return c;
+    /* Standalone card commands can run without opening a WIN image. */
+    if (!lcmd && optind < ac && strncmp(av[optind], "card", 4) == 0) {
+        int status = qxcard_dispatch(ac - optind, av + optind);
+        if (status >= 0) {
+            free(qxl);
+            return status;
         }
-        if (lcmd && strncmp (lcmd, "card", 4) == 0) {
-            char cmd_[LINSIZ];
-            char *tok, *argv_[64];
-            int cargc = 0;
-            strncpy (cmd_, lcmd, sizeof (cmd_) - 1);
-            cmd_[sizeof (cmd_) - 1] = 0;
-            for (tok = strtok (cmd_, " \t"); tok && cargc < 63; tok = strtok (NULL, " \t"))
-                argv_[cargc++] = tok;
-            argv_[cargc] = NULL;
-            if (cargc) {
-                int c = qxcard_dispatch (cargc, argv_);
-                if (c >= 0)
-                    return c;
-            }
-        }
+    }
+
+    if (lcmd && optind == ac &&
+        strncmp(lcmd + strspn(lcmd, " \t\r\n;"), "card", 4) == 0) {
+        qxl->fd = -1;
+        int status = run_commands(qxl, NULL, lcmd);
+        if (qxl->fd >= 0)
+            close(qxl->fd);
+        free(qxl);
+        return status;
     }
 
     if (ac - optind > 2)
@@ -2895,7 +2939,6 @@ int main (int ac, char **av)
         ShowCmdHelp();
         status = 1;
     }
-    free(lcmd);
     free(qxl);
     return status;
 }

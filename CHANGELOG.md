@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `-c` option accepts semicolon-separated commands in one session.
+
 - WIN and QubIDE now share a command prompt, command parser, and `-c` syntax.
   The `help` command lists the commands available for the selected format.
 - QubIDE sessions support `close` and `open IMAGE#PARTITION` to switch
