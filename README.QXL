@@ -22,8 +22,8 @@ is the default. Append #N to the image path to select partition N.
     qxltool -q -c info 'disk.raw#2'
     qxltool -q -c 'cp boot > boot.bin' disk.raw
 
-The mode is read-only. Use info to see the volume and available partition
-numbers, ls for the current directory, lslr for a recursive listing, or
+Images open read-only by default. Use info to see the volume and available
+partition numbers, ls for the current directory, lslr for a recursive listing, or
 dump for names only. Use cd with a directory name, .., or /, and pwd to
 show the current directory. QDOS names use underscores for directory
 prefixes. A leading / starts a lookup at the root.
@@ -31,3 +31,11 @@ prefixes. A leading / starts a lookup at the root.
 cat FILE writes the raw file payload to standard output. cp FILE > OUTPUT
 writes it to a new host file. Listings also support > OUTPUT. Output files
 must be new. Use quit to leave the interactive session.
+
+Use -w to enable file imports with wr HOSTFILE [NAME]. The optional
+destination is relative to the current QubIDE directory, and a leading /
+starts at the root. When NAME is omitted, wr uses the host basename and
+converts dots to underscores. Existing names are rejected.
+
+    qxltool -q -w -c 'wr ./hello.txt' 'disk.raw#2'
+    qxltool -q -w -c 'wr ./hello.txt tools_hello_txt' disk.raw

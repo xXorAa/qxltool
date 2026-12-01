@@ -2643,10 +2643,10 @@ static void ShowCmdHelp()
 {
     char *txt[] =
     {
-        "Usage: qxltool [-W] [-w] [-h] [QXL_FILE] [params]",
-        "       qxltool -q [-c COMMAND] IMAGE[#PARTITION]",
-        "If QXL_FILE is not defined on the command line, then the environment",
-        "variable is named QXL_FILE is used",
+        "Usage: qxltool [-q] [-W] [-w] [-h] [-c COMMAND] [IMAGE[#PARTITION]] [params]",
+        "WIN access is the default. Use -q with an image path for QubIDE access.",
+        "",
+        "For WIN access, the QXL_FILE environment variable supplies the default image path.",
         "",
         "qxltool defaults to a readonly QXL.WIN file to protect your data,",
         "if you're feeling brave, you can run qxltool is read-write mode",
@@ -2736,12 +2736,10 @@ int main (int ac, char **av)
 
     if (qubide) {
         int status = 1;
-        if (defmod & O_RDWR)
-            fputs("QubIDE mode is read-only\n", stderr);
-        else if (ac - optind != 1)
-            fputs("Usage: qxltool -q [-c COMMAND] IMAGE[#PARTITION]\n", stderr);
+        if (ac - optind != 1)
+            fputs("QubIDE mode requires one image path with an optional #PARTITION suffix\n", stderr);
         else
-            status = qxqub_run(av[optind], lcmd, read_qubide_command);
+            status = qxqub_run(av[optind], (defmod & O_RDWR) != 0, lcmd, read_qubide_command);
         free(lcmd);
         free(qxl);
         return status;
