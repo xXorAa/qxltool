@@ -32,7 +32,7 @@ else
 endif
 
 SRC = qxltool.txt README.QXL qxltool.h qxltool.c Makefile version.h COPYING \
-	q40card.c q40card.h qubide.c qubide.h INSTALL Makefile.in version.mk config.h.in configure.ac configure
+	q40card.c q40card.h qubide.c qubide.h qlconfig.c qlconfig.h INSTALL Makefile.in version.mk config.h.in configure.ac configure
 
 all: domake
 

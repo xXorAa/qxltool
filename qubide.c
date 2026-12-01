@@ -22,6 +22,7 @@
 #endif
 
 #include "qubide.h"
+#include "qlconfig.h"
 #include "q40card.h"
 
 #ifndef O_BINARY
@@ -1342,6 +1343,69 @@ done:
     return result;
 }
 
+static int config_qubide_read(void *disk, uint64_t offset, unsigned char *buf, size_t len)
+{
+    return read_image(disk, offset, buf, len);
+}
+
+static int config_qubide_write(void *disk, uint64_t offset, unsigned char *buf, size_t len)
+{
+    struct image *image = disk;
+    clearerr(image->fp);
+    return write_image(image, offset, buf, len);
+}
+
+static int config_qubide_sync(void *disk)
+{
+    return sync_image(disk);
+}
+
+static int config_qubide(struct qxqub *session, char **args, FILE *out)
+{
+    if (!args[0]) {
+        fputs("Use config FILE [ITEM=VALUE ...]\n", stderr);
+        return 1;
+    }
+    struct image *disk = &session->disk;
+    int absolute = args[0][0] == '/';
+    struct entry file;
+    if (find_entry(disk, absolute ? &session->root : &session->cwd,
+                   args[0] + absolute, &file, NULL) != 1 || file.type == DIRECTORY) {
+        fprintf(stderr, "CONFIG file not found: %s\n", args[0]);
+        return -1;
+    }
+    if (args[1] && require_write(disk))
+        return -1;
+
+    struct chain chain;
+    if (file_chain(disk, &file, &chain)) {
+        fputs("Cannot read QubIDE file allocation for CONFIG\n", stderr);
+        return -1;
+    }
+    struct qcfx_extent *extents = calloc(chain.count, sizeof(*extents));
+    if (!extents) {
+        free(chain.blocks);
+        return -1;
+    }
+    size_t remaining = file.length;
+    for (size_t i = 0; i < chain.count; i++) {
+        size_t header = i ? 0 : DIR_SIZE;
+        size_t length = remaining < disk->block_size ? remaining : disk->block_size;
+        extents[i] = (struct qcfx_extent){
+            (uint64_t)chain.blocks[i] * disk->block_size + header, length - header
+        };
+        remaining -= length;
+    }
+    int result = qcfx_configure(disk, extents, chain.count, disk->swapped,
+                                config_qubide_read, disk->writable ? config_qubide_write : NULL,
+                                config_qubide_sync, args + 1, out);
+    if (result == -2)
+        disk->write_failed = 1;
+    free(extents);
+    free(chain.blocks);
+    return result;
+}
+
 int qxqub_execute(struct qxqub *session, enum qxqub_command command, char **args, FILE *out)
 {
     struct image *disk = &session->disk;
@@ -1350,6 +1414,8 @@ int qxqub_execute(struct qxqub *session, enum qxqub_command command, char **args
     char *arg = args[0];
     int result;
 
+    if (command == QUB_CONFIG)
+        return config_qubide(session, args, out);
     if (command == QUB_CLONE)
         return arg && args[1] && !args[2] ? clone_image(session, arg, args[1]) : 1;
     if (command == QUB_INIT) {

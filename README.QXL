@@ -79,3 +79,24 @@ directory on the local image.
 The DOS text commands and 68000 geometry command are available on the
 same builds that expose them for WIN. Geometry changes require a
 single-partition QubIDE image and whole cylinders.
+
+Editing QDOS CONFIG blocks
+--------------------------
+
+Use config FILE inside a WIN or QubIDE session to see the configurable
+items in a QDOS program. The command reads QJUMP CONFIG levels 01 and 02,
+including programs with multiple blocks.
+
+    qxltool -q -c 'config menuconfig' disk.raw
+    qxltool -q -w -c 'config menuconfig MCF8=ram1_ MCF9="27, 64"' disk.raw
+
+Use the item number shown in the listing or a level 02 item ID in
+ITEM=VALUE. Use decimal, 0x-prefixed hexadecimal, or $-prefixed hexadecimal
+for numeric values and listed choices. Character fields also accept a
+literal character or a control value such as ^A. Quote string values
+inside the command to preserve repeated spaces. Semicolons separate
+commands in -c.
+
+All assignments in one config command are checked before the file is saved.
+Fields that require application-supplied QDOS callbacks are listed as
+read-only. Edits preserve the file size, QDOS header, and disk allocation.

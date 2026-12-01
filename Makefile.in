@@ -8,24 +8,27 @@ CC=@CC@
 DEFS=@DEFS@
 EXEEXT=@EXEEXT@
 
-qxltool: qxltool.o q40card.o qubide.o
-	$(CC) $(CFLAGS) $(LDFLAGS) -o qxltool qxltool.o q40card.o qubide.o $(LIBS)
+qxltool: qxltool.o q40card.o qubide.o qlconfig.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o qxltool qxltool.o q40card.o qubide.o qlconfig.o $(LIBS)
 
-qxltool.o: $(srcdir)/qxltool.c $(srcdir)/qxltool.h $(srcdir)/q40card.h $(srcdir)/qubide.h config.h $(CURDIR)/version.h
+qxltool.o: $(srcdir)/qxltool.c $(srcdir)/qxltool.h $(srcdir)/q40card.h $(srcdir)/qubide.h $(srcdir)/qlconfig.h config.h $(CURDIR)/version.h
 	$(CC) $(CFLAGS) $(DEFS) -c $(srcdir)/qxltool.c
 
 q40card.o: $(srcdir)/q40card.c $(srcdir)/q40card.h config.h
 	$(CC) $(CFLAGS) $(DEFS) -c $(srcdir)/q40card.c
 
-qubide.o: $(srcdir)/qubide.c $(srcdir)/qubide.h $(srcdir)/q40card.h
+qubide.o: $(srcdir)/qubide.c $(srcdir)/qubide.h $(srcdir)/q40card.h $(srcdir)/qlconfig.h
 	$(CC) $(CFLAGS) $(DEFS) -c $(srcdir)/qubide.c
+
+qlconfig.o: $(srcdir)/qlconfig.c $(srcdir)/qlconfig.h
+	$(CC) $(CFLAGS) $(DEFS) -c $(srcdir)/qlconfig.c
 
 include $(srcdir)/version.mk
 
 clean:
 	-rm -f *~
 	-rm -f '#*#'
-	-rm -f qxltool.o q40card.o qubide.o version.h
+	-rm -f qxltool.o q40card.o qubide.o qlconfig.o version.h
 
 distclean: clean
 	-rm -f config.h config.status config.cache

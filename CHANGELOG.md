@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `config` to list and save QJUMP CONFIG level 01 and 02 settings
+  in files on WIN and QubIDE images.
+
 - Ported the remaining WIN commands to QubIDE, including directory
   creation and removal, file deletion, ZIP extraction, cloning, partition
   initialization, and access-mode changes. QubIDE imports can replace

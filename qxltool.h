@@ -157,5 +157,6 @@ typedef int (*ACTFUNC)(QXL *, short , char **);
 #define QX_TEXT    (1 << 0)
 #define QX_OPEN    (1 << 1)
 #define QX_QUB_OUTPUT (1 << 2)
+#define QX_LITERAL (1 << 3)
 #define QX_FAIL_SILENTLY (1 << 14)
 #endif

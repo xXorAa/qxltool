@@ -51,6 +51,10 @@
 #include "qxltool.h"
 #include "q40card.h"
 #include "qubide.h"
+#include "qlconfig.h"
+#ifdef _WIN32
+# include <io.h>
+#endif
 
 #define LINSIZ (256)
 
@@ -935,9 +939,43 @@ static int qrmdir (QXL * qxl, short mflag, char **av)
     return p == NULL;
 }
 
+/* CONFIG values may contain whitespace and output operators. */
+static int config_args(char *text, char **args)
+{
+    size_t count = 0;
+    char *in = text, *out = text;
+    while (*in) {
+        in += strspn(in, " \t\r\n");
+        if (!*in)
+            break;
+        char *start = out;
+        int quote = 0;
+        args[count++] = start;
+        while (*in && (quote || !isspace((unsigned char)*in))) {
+            unsigned char ch = *in++;
+            if (ch == quote)
+                quote = 0;
+            else if (!quote && (ch == '\'' || ch == '"') &&
+                     (out == start || out[-1] == '='))
+                quote = ch;
+            else
+                *out++ = ch;
+        }
+        if (quote) {
+            fputs("Unterminated quote in CONFIG arguments\n", stderr);
+            return -1;
+        }
+        if (*in)
+            in++;
+        *out++ = '\0';
+    }
+    args[count] = NULL;
+    return 0;
+}
+
 static char **openout(QXL *qxl, char *text, short flag, int qubide, char **output)
 {
-    char *op = strpbrk(text, ">|");
+    char *op = (flag & QX_LITERAL) ? NULL : strpbrk(text, ">|");
     char **args = malloc((strlen(text) + 1) * sizeof(*args));
     if (!args) {
         perror("Command arguments");
@@ -946,6 +984,12 @@ static char **openout(QXL *qxl, char *text, short flag, int qubide, char **outpu
     *output = NULL;
     qxl->fp = stdout;
     qxl->close = 0;
+    if (flag & QX_LITERAL) {
+        if (!config_args(text, args))
+            return args;
+        free(args);
+        return NULL;
+    }
 
     if (op) {
         int append = op[0] == '>' && op[1] == '>';
@@ -2577,6 +2621,88 @@ static int qromode (QXL* qxl, short mflag, char **av)
     return qchgmode(qxl);
 }
 
+static int config_win_read(void *disk, uint64_t offset, unsigned char *buf, size_t len)
+{
+    return qxl_read(disk, offset, buf, len) == (ssize_t)len ? 0 : -1;
+}
+
+static int config_win_write(void *disk, uint64_t offset, unsigned char *buf, size_t len)
+{
+    return qxl_write(disk, offset, buf, len) == (ssize_t)len ? 0 : -1;
+}
+
+static int config_win_sync(void *disk)
+{
+    QXL *qxl = disk;
+#ifdef _WIN32
+    return _commit(qxl->fd);
+#else
+    return fsync(qxl->fd);
+#endif
+}
+
+static int qconfig(QXL *qxl, short flag, char **args)
+{
+    if (!args[0]) {
+        fputs("Use config FILE [ITEM=VALUE ...]\n", stderr);
+        return 1;
+    }
+    size_t prefix = qxl->curd.nlen ? qxl->curd.nlen + 1 : 0;
+    if (!*args[0] || prefix + strlen(args[0]) > QLPATH_MAX) {
+        fputs("Invalid WIN filename for CONFIG\n", stderr);
+        return -1;
+    }
+    QLDIR *file = find_file(qxl, args[0], 0, &qxl->curd, DO_RECURSE);
+    if (!file || file->type == 0xff) {
+        fprintf(stderr, "CONFIG file not found: %s\n", args[0]);
+        free(file);
+        return -1;
+    }
+
+    size_t block = qxl->h.sectc;
+    int status = -1;
+    struct qcfx_extent *extents = NULL;
+    unsigned char *seen = NULL;
+    if (file->length < sizeof(QLDIR) || block < sizeof(QLDIR) || (block & 1))
+        goto done;
+    size_t count = ((uint64_t)file->length + block - 1) / block;
+    if (count >= qxl->h.total)
+        goto done;
+    extents = calloc(count, sizeof(*extents));
+    seen = calloc(qxl->h.total, 1);
+    if (!extents || !seen)
+        goto done;
+    unsigned cluster = file->map;
+    size_t remaining = file->length;
+    for (size_t i = 0; i < count; i++) {
+        if (!cluster || cluster >= qxl->h.total || seen[cluster])
+            goto done;
+        seen[cluster] = 1;
+        size_t header = i ? 0 : sizeof(QLDIR);
+        size_t length = remaining < block ? remaining : block;
+        extents[i] = (struct qcfx_extent){(uint64_t)cluster * block + header, length - header};
+        remaining -= length;
+        if (remaining) {
+            u_short next;
+            if (qxl_read(qxl, offsetof(HEADER, map) + 2 * cluster, &next, sizeof(next)) != sizeof(next))
+                goto done;
+            cluster = swapword(next);
+        }
+    }
+    status = qcfx_configure(qxl, extents, count, qxl->swap, config_win_read,
+                            (qxl->mode & O_RDWR) ? config_win_write : NULL,
+                            config_win_sync, args + 1, qxl->fp);
+    goto cleanup;
+
+done:
+    fputs("Cannot read WIN file allocation for CONFIG\n", stderr);
+cleanup:
+    free(seen);
+    free(extents);
+    free(file);
+    return status;
+}
+
 static const struct command {
     const char *name;
     ACTFUNC win;
@@ -2596,6 +2722,7 @@ static const struct command {
     {"twr", qwrite, QX_TEXT | QX_OPEN, QUB_TWR},
 #endif
     {"info", qinfo, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_INFO},
+    {"config", qconfig, QX_OPEN | QX_LITERAL, QUB_CONFIG},
     {"quit", NULL, 0, QUB_QUIT},
     {"exit", NULL, 0, QUB_QUIT},
     {"init", qinit, QX_OPEN, QUB_INIT},
@@ -2761,7 +2888,7 @@ static int execute_command(QXL *qxl, struct qxqub **session,
     } else {
         result = qxqub_execute(*session, cmd->qubide, args, qxl->fp);
     }
-    if (result > 0 || (!qubide && result < 0))
+    if (result > 0 || (!qubide && result < 0 && cmd->qubide != QUB_CONFIG))
         fputs("Invalid argument(s)\n", stderr);
     free(args);
     if (closeout(qxl) && !result) {
@@ -2819,7 +2946,7 @@ static int run_commands(QXL *qxl, struct qxqub **session, const char *script)
 
     for (;;) {
         char *line = batch ? next : read_command();
-        int result = 0, quit = 0, card = -1;
+        int result = 0, quit = 0, card = -1, config = 0;
         if (!line) {
             if (!batch && !qubide && isatty(fileno(stdout)))
                 fputs("quit\n", stdout);
@@ -2851,6 +2978,7 @@ static int run_commands(QXL *qxl, struct qxqub **session, const char *script)
             const struct command *cmd = commands;
             while (cmd->name && strcmp(cmd->name, name))
                 cmd++;
+            config = cmd->qubide == QUB_CONFIG;
             if (!cmd->name || (qubide && cmd->qubide == QUB_UNSUPPORTED)) {
                 fprintf(stderr, "Command unavailable: %s (see help)\n", name);
                 result = -1;
@@ -2870,9 +2998,9 @@ static int run_commands(QXL *qxl, struct qxqub **session, const char *script)
         }
         if (!batch)
             free(line);
-        if (qubide && result)
+        if ((qubide || config) && result)
             status = 1;
-        if (quit || (qubide && qxqub_write_failed(*session)))
+        if (quit || (config && result == -2) || (qubide && qxqub_write_failed(*session)))
             break;
         /* Retain the WIN protocol marker for callers that consume it. */
 #ifdef HAVE_LIBREADLINE
