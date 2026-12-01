@@ -150,18 +150,12 @@ typedef struct
 typedef intptr_t (*PCALLBACK)(QXL *, QLDIR *, void *, void *, uint16_t);
 typedef int (*ACTFUNC)(QXL *, short , char **);
 
-typedef struct
-{
-    char *name;
-    ACTFUNC func;
-    short flag;
-} JTBL;
-
 #define DO_RECURSE (1 << 0)
 #define DO_BEST    (1 << 1)
 #define DO_WILD    (1 << 2)
 
 #define QX_TEXT    (1 << 0)
 #define QX_OPEN    (1 << 1)
+#define QX_QUB_OUTPUT (1 << 2)
 #define QX_FAIL_SILENTLY (1 << 14)
 #endif

@@ -19,8 +19,10 @@ and LQ1W (word-swapped) images are detected automatically. Partition 1
 is the default. Append #N to the image path to select partition N.
 
     qxltool -q disk.raw
-    qxltool -q -c info 'disk.raw#2'
-    qxltool -q -c 'cp boot > boot.bin' disk.raw
+    qxltool -q -c info disk.raw
+    qxltool -q -c ls 'disk.raw#1'
+    qxltool -q -c ls 'disk.raw#2'
+    qxltool -q -c 'cp boot > boot.bin' 'disk.raw#2'
 
 Images open read-only by default. Use info to see the volume and available
 partition numbers, ls for the current directory, lslr for a recursive listing, or
@@ -48,3 +50,10 @@ sizes from 1 to 256 MiB, and stores the first 10 bytes of the label.
     qxltool -q -w -c info disk.raw 8 QubIDE
 
 Use -W in place of -w to reformat an existing regular image file.
+
+WIN and QubIDE use the same command prompt and -c syntax. Use help
+to see the commands available for the selected image format. To browse
+another QubIDE partition in the same session, use close followed by
+open IMAGE#PARTITION. The format IMAGE SIZE_MIB LABEL command can
+create a QubIDE image from the prompt. Close the current image first
+when force-formatting with -W.

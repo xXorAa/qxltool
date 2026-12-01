@@ -1,0 +1,11 @@
+# Changelog
+
+## Unreleased
+
+- WIN and QubIDE now share a command prompt, command parser, and `-c` syntax.
+  The `help` command lists the commands available for the selected format.
+- QubIDE sessions support `close` and `open IMAGE#PARTITION` to switch
+  partitions, plus `format IMAGE SIZE_MIB LABEL` to create an image from
+  the prompt.
+- Regression tests cover shared command workflows, QubIDE image formatting,
+  and independent file access across native and word-swapped partitions.

@@ -859,84 +859,65 @@ done:
     return result;
 }
 
-static int image_info(const struct image *disk)
+static int image_info(const struct image *disk, FILE *out)
 {
-    printf("QubIDE QLW1 (%s), partition %u\n", disk->swapped ? "word-swapped" : "big-endian",
+    fprintf(out, "QubIDE QLW1 (%s), partition %u\n", disk->swapped ? "word-swapped" : "big-endian",
            disk->slot);
-    printf("Medium name: %.10s\n", disk->header + 4);
-    printf("Start sector: %" PRIu64 "\n", disk->base / SECTOR);
-    printf("Sectors per block: %u\n", disk->block_size / SECTOR);
-    printf("Free blocks: %u/%u\n", word(disk->header + 0x14), disk->total);
-    printf("Partitions:");
+    fprintf(out, "Medium name: %.10s\n", disk->header + 4);
+    fprintf(out, "Start sector: %" PRIu64 "\n", disk->base / SECTOR);
+    fprintf(out, "Sectors per block: %u\n", disk->block_size / SECTOR);
+    fprintf(out, "Free blocks: %u/%u\n", word(disk->header + 0x14), disk->total);
+    fprintf(out, "Partitions:");
     for (unsigned slot = 1; slot <= PARTITIONS; slot++) {
         if (word(disk->disk_header + partition_offset(slot)))
-            printf(" %u", slot);
+            fprintf(out, " %u", slot);
     }
-    return puts("") == EOF ? -1 : 0;
+    return fputc('\n', out) == EOF || ferror(out) ? -1 : 0;
 }
 
-static int command(struct image *disk, const struct entry *root,
-                   struct entry *cwd, char *line)
+struct qxqub {
+    struct image disk;
+    struct entry root, cwd;
+};
+
+int qxqub_execute(struct qxqub *session, enum qxqub_command command, char **args, FILE *out)
 {
-    char *redirect = strchr(line, '>');
-    char *out_name = NULL;
-    char *cmd, *arg;
-    int result = 0;
+    struct image *disk = &session->disk;
+    const struct entry *root = &session->root;
+    struct entry *cwd = &session->cwd;
+    char *arg = args[0];
+    int result;
 
-    if (redirect) {
-        *redirect++ = '\0';
-        out_name = redirect + strspn(redirect, " \t");
-        out_name[strcspn(out_name, "\r\n")] = '\0';
-        size_t len = strlen(out_name);
-        while (len && isspace((unsigned char)out_name[len - 1]))
-            out_name[--len] = '\0';
-    }
-
-    cmd = strtok(line, " \t\r\n");
-    if (!cmd)
-        return 0;
-    arg = strtok(NULL, " \t\r\n");
-    char *second = strtok(NULL, " \t\r\n");
-    if (!strcmp(cmd, "wr")) {
-        if (!arg || out_name || strtok(NULL, " \t\r\n"))
-            goto usage;
+    if (command == QUB_WR) {
+        if (!arg || (args[1] && args[2]))
+            return 1;
         char name[MAX_NAME + 1];
-        if (!second) {
+        const char *dest = args[1];
+        if (!dest) {
             const char *base = arg;
             for (const char *p = arg; *p; p++)
                 if (*p == '/' || *p == '\\')
                     base = p + 1;
             if (!*base || strlen(base) > MAX_NAME)
-                goto usage;
+                return 1;
             strcpy(name, base);
             for (char *p = name; *p; p++)
                 if (*p == '.')
                     *p = '_';
-            second = name;
+            dest = name;
         }
-        const struct entry *start = second[0] == '/' ? root : cwd;
-        return import_file(disk, start, arg, second + (second[0] == '/'));
+        return import_file(disk, dest[0] == '/' ? root : cwd, arg, dest + (dest[0] == '/'));
     }
-    if (second || (out_name && (!*out_name || *out_name == '>')))
-        goto usage;
 
-    int extract = !strcmp(cmd, "cat") || !strcmp(cmd, "cp");
-    int list = !strcmp(cmd, "ls") || !strcmp(cmd, "lslr") || !strcmp(cmd, "dump");
-    int cd = !strcmp(cmd, "cd");
-    if ((extract && !arg) || (!extract && !cd && arg) ||
-        (out_name && !extract && !list))
-        goto usage;
-
-    if (!strcmp(cmd, "quit") || !strcmp(cmd, "exit"))
+    int extract = command == QUB_CP;
+    int cd = command == QUB_CD;
+    if ((arg && (args[1] || (!extract && !cd))) || (extract && !arg))
         return 1;
-    if (!strcmp(cmd, "help")) {
-        puts("QubIDE commands: info, ls, lslr, dump, cd [DIR], pwd, cat FILE, cp FILE > OUTPUT, wr HOSTFILE [NAME], quit");
-        return 0;
-    }
-    if (!strcmp(cmd, "info"))
-        return image_info(disk);
-    if (!strcmp(cmd, "pwd"))
-        return puts(cwd->name[0] ? cwd->name : "/") == EOF ? -1 : 0;
+
+    if (command == QUB_INFO)
+        return image_info(disk, out);
+    if (command == QUB_PWD)
+        return fprintf(out, "%s\n", cwd->name[0] ? cwd->name : "/") < 0 ? -1 : 0;
 
     struct entry item;
     if (extract || cd) {
@@ -970,7 +951,7 @@ static int command(struct image *disk, const struct entry *root,
         written = start->name[0] ? snprintf(target, sizeof(target), "%s_%s", start->name, arg) :
                                    snprintf(target, sizeof(target), "%s", arg);
         if (written <= 0 || written >= (int)sizeof(target))
-            goto usage;
+            return 1;
         result = walk_directory(disk, start, target, &item, NULL, 0, NULL, 0);
         if (result < 0)
             goto io_error;
@@ -987,75 +968,45 @@ static int command(struct image *disk, const struct entry *root,
             *cwd = item;
             return 0;
         }
-    } else if (!list) {
-        goto usage;
     }
 
-    FILE *out = stdout;
-    if (out_name) {
-        /* Exclusive creation also protects the source image from redirection. */
-        int fd = open(out_name, O_WRONLY | O_CREAT | O_EXCL, 0666);
-        if (fd < 0) {
-            perror(out_name);
-            return -1;
-        }
-        out = fdopen(fd, "wb");
-        if (!out) {
-            close(fd);
-            unlink(out_name);
-            perror(out_name);
-            return -1;
-        }
-    }
     result = extract ? copy_file(disk, &item, out) :
-        walk_directory(disk, cwd, NULL, NULL, NULL, !strcmp(cmd, "lslr"), out, !strcmp(cmd, "dump"));
-    if (out_name) {
-        if (fclose(out))
-            result = -1;
-        if (result < 0)
-            unlink(out_name);
-    } else if (fflush(out)) {
-        result = -1;
-    }
-    if (result >= 0)
+        walk_directory(disk, cwd, NULL, NULL, NULL, command == QUB_LSLR, out, command == QUB_DUMP);
+    if (!result)
         return 0;
 
 io_error:
     fputs("QubIDE read or output failed\n", stderr);
     return -1;
-
-usage:
-    fprintf(stderr, "Invalid QubIDE command or arguments: %s (see help)\n", cmd);
-    return -1;
 }
 
-int qxqub_run(const char *path, int writable, const char *single, char *(*read_command)(void))
+struct qxqub *qxqub_open(const char *path, int writable)
 {
-    struct image disk = {.writable = writable};
-    struct entry root, cwd;
-    int status = 1;
-
-    if (open_image(&disk, path) || read_root(&disk, &root))
-        goto done;
-    cwd = root;
-    status = 0;
-    for (;;) {
-        char *line = single ? strdup(single) : read_command();
-        if (!line) {
-            status |= single != NULL;
-            break;
-        }
-        int result = command(&disk, &root, &cwd, line);
-        free(line);
-        if (result < 0)
-            status = 1;
-        if (single || result > 0 || disk.write_failed)
-            break;
+    struct qxqub *session = calloc(1, sizeof(*session));
+    if (!session) {
+        perror("QubIDE session");
+        return NULL;
     }
+    session->disk.writable = writable;
+    if (open_image(&session->disk, path) || read_root(&session->disk, &session->root)) {
+        qxqub_close(session);
+        return NULL;
+    }
+    session->cwd = session->root;
+    return session;
+}
 
-done:
-    free(disk.fat);
-    if (disk.fp)
-        fclose(disk.fp);
-    return status;
+void qxqub_close(struct qxqub *session)
+{
+    if (!session)
+        return;
+    free(session->disk.fat);
+    if (session->disk.fp)
+        fclose(session->disk.fp);
+    free(session);
+}
+
+int qxqub_write_failed(const struct qxqub *session)
+{
+    return session && session->disk.write_failed;
 }

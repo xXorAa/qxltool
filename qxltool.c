@@ -54,7 +54,7 @@
 
 #define LINSIZ (256)
 
-static int help (QXL *, short mflag, char **av);
+
 static QLDIR *readqldir (QXL *, QLDIR * cur);
 static u_short nextcluster (QXL *, u_short, short);
 static void updatecluster (QXL *, u_short, u_short);
@@ -613,12 +613,6 @@ static QLDIR *find_file (QXL * qxl, char *fn, u_short ft, QLDIR * cur,
 }
 
 
-static int quit (QXL * qxl, short mflag, char **av)
-{
-    exit (0);
-    return 0;
-}
-
 static int qcd (QXL * qxl, short mflag, char **av)
 {
     QLDIR *d;
@@ -941,82 +935,89 @@ static int qrmdir (QXL * qxl, short mflag, char **av)
     return p == NULL;
 }
 
-static char **openout (QXL * qxl, char *s, short flag)
+static char **openout(QXL *qxl, char *text, short flag, int qubide, char **output)
 {
+    char *op = strpbrk(text, ">|");
+    char **args = malloc((strlen(text) + 1) * sizeof(*args));
+    if (!args) {
+        perror("Command arguments");
+        return NULL;
+    }
+    *output = NULL;
+    qxl->fp = stdout;
+    qxl->close = 0;
 
-    char **av, **pav;
-    char *r0, *r1, *r2, *p;
-    int l, n = 0, nl;
+    if (op) {
+        int append = op[0] == '>' && op[1] == '>';
+        int pipe = op[0] == '|';
+        char *path = op + 1 + append;
+        path += strspn(path, " \t");
+        char *end = path + (qubide ? strlen(path) : strcspn(path, " \t\r\n"));
 
-    l = strlen (s);
-    pav = av = (char **) malloc (sizeof (char *) * 256);
+        if (qubide)
+            while (end > path && isspace((unsigned char)end[-1]))
+                end--;
+        if (end == path || (qubide && (append || pipe || !(flag & QX_QUB_OUTPUT)))) {
+            fputs("Invalid output redirection\n", stderr);
+            free(args);
+            return NULL;
+        }
 
-    if ((r1 = r0 = strpbrk (s, ">|")) != NULL)
-    {
-	r1++;
-	if (*r1 == '>')
-	    r1++;
-	while (*r1 <= ' ')
-	    r1++;
-	r2 = r1;
-	while (*r2 > ' ')
-	    r2++;
-	n = r2 - r1;
-	p = alloca (n + 1);
-	memcpy (p, r1, n);
-	*(p + n) = 0;
-
-	if (*r0 == '|')
-	{
-	    qxl->fp = popen (p, "wb");
-	    qxl->close = 2;
-	}
-	else if (*r0 == '>')
-	{
-	    char *mode;
-	    if (*(r0 + 1) == '>')
-	    {
-		mode = (flag & QX_TEXT) ? "a" : "ab";
-	    }
-	    else
-		mode = (flag & QX_TEXT) ? "w+" : "w+b";
-	    qxl->fp = fopen (p, mode);
-	    qxl->close = 1;
-	}
-	if ((nl = l - (r2 - s)) > 0)
-	{
-	    memmove (r0, r2, nl);
-	}
-	*(r0 + nl) = 0;
+        char *name = strndup(path, end - path);
+        if (!name) {
+            perror("Output name");
+            free(args);
+            return NULL;
+        }
+        if (qubide) {
+            int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0666);
+            qxl->fp = fd < 0 ? NULL : fdopen(fd, "wb");
+            if (fd >= 0 && !qxl->fp) {
+                close(fd);
+                unlink(name);
+            }
+        } else if (pipe) {
+            qxl->fp = popen(name, "wb");
+        } else {
+            const char *mode = append ? ((flag & QX_TEXT) ? "a" : "ab") :
+                                       ((flag & QX_TEXT) ? "w+" : "w+b");
+            qxl->fp = fopen(name, mode);
+        }
+        if (!qxl->fp) {
+            perror(name);
+            free(name);
+            free(args);
+            return NULL;
+        }
+        qxl->close = pipe ? 2 : 1;
+        if (qubide) {
+            *output = name;
+            *op = '\0';
+        } else {
+            free(name);
+            memmove(op, end, strlen(end) + 1);
+        }
     }
 
-    if (qxl->fp == NULL)
-    {
-	qxl->fp = stdout;
-	qxl->close = 0;
-    }
-
-    for (n = 0, r0 = s; (*av = strtok (r0, "\t ")); r0 = 0, n++, av++)
-	;
-    pav = (char **) realloc (pav, sizeof (char *) * (n + 1));
-    *(pav + n) = NULL;
-    return pav;
+    size_t n = 0;
+    for (char *arg = strtok(text, " \t\r\n"); arg; arg = strtok(NULL, " \t\r\n"))
+        args[n++] = arg;
+    args[n] = NULL;
+    return args;
 }
 
-static void closeout (QXL * qxl, char **pav)
+static int closeout(QXL *qxl)
 {
-    if (pav)
-	free (pav);
-
+    int result;
     if (qxl->close == 1)
-    {
-	fclose (qxl->fp);
-    }
+        result = fclose(qxl->fp);
     else if (qxl->close == 2)
-    {
-	pclose (qxl->fp);
-    }
+        result = pclose(qxl->fp);
+    else
+        result = fflush(qxl->fp);
     qxl->fp = NULL;
+    qxl->close = 0;
+    return result;
 }
 
 static double unify (QXL * qxl, u_short x, char *f)
@@ -1923,7 +1924,7 @@ static int qunzip (QXL * qxl, short mflag, char **av)
 
 static int version (QXL * qxl, short mflag, char **av)
 {
-    fputs ("qxltool " VERSTR " for " TARGET "\n", stdout);
+    fputs ("qxltool " VERSTR " for " TARGET "\n", qxl->fp);
     return 0;
 }
 
@@ -2125,20 +2126,6 @@ char * READLINE(char *a, char *b)
     return c;
 }
 
-void FREECMD(char *a, char *b)
-{
-    if(isatty(fileno(stdin)))
-    {
-        if(*a)
-            add_history(a);
-        free(b);
-    }
-    if(!isatty((fileno(stdout))))
-    {
-        fputs("EOM\b\b\b\n", stdout);
-        fflush(stdout);
-    }
-}
 
 char * DUPCMD(char *b)
 {
@@ -2171,14 +2158,6 @@ char * READLINE(char *a, char *b)
         }
     }
     return c;
-}
-void FREECMD(char *a, char *b)
-{
-    if(!isatty(fileno(stdin)) && !isatty(fileno(stdout)))
-    {
-        fputs("EOM\b\b\b\n", stdout);
-        fflush(stdout);
-    }
 }
 # define DUPCMD(b) strdup(b)
 #endif
@@ -2588,55 +2567,55 @@ static int qromode (QXL* qxl, short mflag, char **av)
     return qchgmode(qxl);
 }
 
-static JTBL jtbl[] =
-{
-    {"cd", qcd, QX_OPEN},
-    {"lslr", qlslr, QX_TEXT | QX_OPEN},
-    {"ls", qls, QX_TEXT | QX_OPEN},
-    {"dump", qdump, QX_OPEN},
-    {"pwd", qpwd, QX_TEXT | QX_OPEN},
-    {"cat", qcp, QX_OPEN},
-    {"cp", qcp, QX_OPEN},
+static const struct command {
+    const char *name;
+    ACTFUNC win;
+    short flag;
+    enum qxqub_command qubide;
+} commands[] = {
+    {"cd", qcd, QX_OPEN, QUB_CD},
+    {"lslr", qlslr, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_LSLR},
+    {"ls", qls, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_LS},
+    {"dump", qdump, QX_OPEN | QX_QUB_OUTPUT, QUB_DUMP},
+    {"pwd", qpwd, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_PWD},
+    {"cat", qcp, QX_OPEN | QX_QUB_OUTPUT, QUB_CP},
+    {"cp", qcp, QX_OPEN | QX_QUB_OUTPUT, QUB_CP},
 #ifdef NEED_DOS_FUNCTIONS
-    {"tcat", qcp, QX_TEXT | QX_OPEN},
-    {"tcp", qcp, QX_TEXT | QX_OPEN},
-    {"twr", qwrite, QX_TEXT | QX_OPEN},
+    {"tcat", qcp, QX_TEXT | QX_OPEN, QUB_UNSUPPORTED},
+    {"tcp", qcp, QX_TEXT | QX_OPEN, QUB_UNSUPPORTED},
+    {"twr", qwrite, QX_TEXT | QX_OPEN, QUB_UNSUPPORTED},
 #endif
-    {"info", qinfo, QX_TEXT | QX_OPEN},
-    {"quit", quit},
-    {"exit", quit},
-    {"init", qinit, QX_OPEN},
-    {"wr", qwrite, QX_OPEN},
-    {"unzip", qunzip, QX_OPEN},
-    {"rmdir", qrmdir, QX_OPEN},
-    {"rm", qrm, QX_OPEN},
-    {"mkdir", qmkdir, QX_OPEN},
-    {"version", version},
-    {"help", help},
-    {"open", qxlopen},
-    {"close", qclose, QX_OPEN},
-    {"format", qformat},
-    {"shell", qsystem},
-    {"clone", qclone, QX_OPEN},
-    {"RO", qromode, QX_OPEN},
-    {"RW", qrwmode, QX_OPEN},
+    {"info", qinfo, QX_TEXT | QX_OPEN | QX_QUB_OUTPUT, QUB_INFO},
+    {"quit", NULL, 0, QUB_QUIT},
+    {"exit", NULL, 0, QUB_QUIT},
+    {"init", qinit, QX_OPEN, QUB_UNSUPPORTED},
+    {"wr", qwrite, QX_OPEN, QUB_WR},
+    {"unzip", qunzip, QX_OPEN, QUB_UNSUPPORTED},
+    {"rmdir", qrmdir, QX_OPEN, QUB_UNSUPPORTED},
+    {"rm", qrm, QX_OPEN, QUB_UNSUPPORTED},
+    {"mkdir", qmkdir, QX_OPEN, QUB_UNSUPPORTED},
+    {"version", version, QX_QUB_OUTPUT, QUB_COMMON},
+    {"help", NULL, QX_QUB_OUTPUT, QUB_COMMON},
+    {"open", qxlopen, 0, QUB_OPEN},
+    {"close", qclose, QX_OPEN, QUB_CLOSE},
+    {"format", qformat, 0, QUB_FORMAT},
+    {"shell", qsystem, 0, QUB_UNSUPPORTED},
+    {"clone", qclone, QX_OPEN, QUB_UNSUPPORTED},
+    {"RO", qromode, QX_OPEN, QUB_UNSUPPORTED},
+    {"RW", qrwmode, QX_OPEN, QUB_UNSUPPORTED},
 #ifdef mc68000
-    {"fix_geometry", qfixgeometry},
+    {"fix_geometry", qfixgeometry, 0, QUB_UNSUPPORTED},
 #endif
-    {NULL, NULL}
+    {NULL, NULL, 0, QUB_UNSUPPORTED}
 };
 
-static int help (QXL * qxl, short mflag, char **av)
+static void command_help(FILE *out, int qubide)
 {
-    JTBL *j;
-    fputs ("Commands in qxltool " VERSION "\n\n", qxl->fp);
-
-    for (j = jtbl; j->name; j++)
-    {
-	fprintf (qxl->fp, "\t%s\n", j->name);
-    }
-    fputs ("\nRead the fine manual for more information\n", qxl->fp);
-    return 0;
+    fputs("Commands in qxltool " VERSION "\n\n", out);
+    for (const struct command *cmd = commands; cmd->name; cmd++)
+        if (!qubide || cmd->qubide != QUB_UNSUPPORTED)
+            fprintf(out, "\t%s\n", cmd->name);
+    fputs("\nRead the fine manual for more information\n", out);
 }
 
 static void ShowCmdHelp()
@@ -2688,19 +2667,139 @@ static void ShowCmdHelp()
 }
 
 
-static char *read_qubide_command(void)
+static char *read_command(void)
 {
     char command[LINSIZ];
 
 #ifdef HAVE_LIBREADLINE
     if (isatty(fileno(stdin))) {
-        char *line = readline("qubide> ");
+        char *line = readline("> ");
         if (line && *line)
             add_history(line);
         return line;
     }
 #endif
-    return READLINE("qubide> ", command) ? strdup(command) : NULL;
+    return READLINE("> ", command) ? strdup(command) : NULL;
+}
+
+static int execute_command(QXL *qxl, struct qxqub **session,
+                           const struct command *cmd, char *text)
+{
+    int qubide = session != NULL;
+    char *output;
+    char **args = openout(qxl, text, cmd->flag, qubide, &output);
+    int result = 0;
+
+    if (!args)
+        return -1;
+    if (qubide && cmd->qubide == QUB_COMMON && args[0]) {
+        result = 1;
+    } else if (cmd->qubide == QUB_COMMON && !cmd->win) {
+        command_help(qxl->fp, qubide);
+    } else if (!qubide || cmd->qubide == QUB_COMMON) {
+        result = cmd->win(qxl, cmd->flag & ~QX_QUB_OUTPUT, args);
+    } else if (cmd->qubide == QUB_OPEN) {
+        if (*session || !args[0] || args[1]) {
+            fputs("Close the current image before opening another with open IMAGE[#PARTITION]\n", stderr);
+            result = -1;
+        } else {
+            *session = qxqub_open(args[0], (qxl->mode & O_RDWR) != 0);
+            result = *session ? 0 : -1;
+        }
+    } else if (cmd->qubide == QUB_CLOSE) {
+        if (args[0]) {
+            result = 1;
+        } else {
+            qxqub_close(*session);
+            *session = NULL;
+        }
+    } else if (cmd->qubide == QUB_FORMAT) {
+        if (!args[0] || !args[1] || !args[2]) {
+            fputs("Use format IMAGE SIZE_MIB LABEL\n", stderr);
+            result = -1;
+        } else if (*session && qxl->fmode) {
+            fputs("Close the current image before force-formatting\n", stderr);
+            result = -1;
+        } else {
+            result = qxqub_format(args[0], args[1], args + 2, qxl->fmode);
+        }
+    } else {
+        result = qxqub_execute(*session, cmd->qubide, args, qxl->fp);
+    }
+    if (result > 0 || (!qubide && result < 0))
+        fputs("Invalid argument(s)\n", stderr);
+    free(args);
+    if (closeout(qxl) && !result) {
+        perror("Command output");
+        result = -1;
+    }
+    if (output && result)
+        unlink(output);
+    free(output);
+    return result;
+}
+
+static int run_commands(QXL *qxl, struct qxqub **session, const char *single)
+{
+    int qubide = session != NULL;
+    int status = 0;
+
+    for (;;) {
+        char *line = single ? strdup(single) : read_command();
+        int result = 0;
+        if (!line) {
+            if (!single && !qubide && isatty(fileno(stdout)))
+                fputs("quit\n", stdout);
+            return single ? 1 : status;
+        }
+
+        /* A partition suffix is part of a path. A standalone # starts a comment. */
+        for (char *p = line; *p; p++) {
+            if (*p == '#' && (p == line || isspace((unsigned char)p[-1]))) {
+                *p = '\0';
+                break;
+            }
+        }
+        char *name = line + strspn(line, " \t\r\n");
+        char *text = name + strcspn(name, " \t\r\n");
+        if (*text)
+            *text++ = '\0';
+        if (*name) {
+            const struct command *cmd = commands;
+            while (cmd->name && strcmp(cmd->name, name))
+                cmd++;
+            if (!cmd->name || (qubide && cmd->qubide == QUB_UNSUPPORTED)) {
+                fprintf(stderr, "Command unavailable: %s (see help)\n", name);
+                result = -1;
+            } else if (cmd->qubide == QUB_QUIT) {
+                if (!qubide || text[strspn(text, " \t\r\n")] == '\0') {
+                    free(line);
+                    return status;
+                }
+                fputs("Invalid argument(s)\n", stderr);
+                result = -1;
+            } else if ((cmd->flag & QX_OPEN) && (qubide ? !*session : qxl->fd <= 0)) {
+                fputs("That command requires an open image\n", stderr);
+                result = -1;
+            } else {
+                result = execute_command(qxl, session, cmd, text);
+            }
+        }
+        free(line);
+        if (qubide && result)
+            status = 1;
+        /* Retain the WIN protocol marker for callers that consume it. */
+#ifdef HAVE_LIBREADLINE
+        if (!qubide && !isatty(fileno(stdout))) {
+#else
+        if (!qubide && !isatty(fileno(stdin)) && !isatty(fileno(stdout))) {
+#endif
+            fputs("EOM\b\b\b\n", stdout);
+            fflush(stdout);
+        }
+        if (single || (qubide && qxqub_write_failed(*session)))
+            return status;
+    }
 }
 
 int main (int ac, char **av)
@@ -2735,14 +2834,20 @@ int main (int ac, char **av)
 	}
     }
 
+    qxl->mode |= defmod;
     if (qubide) {
+        struct qxqub *session = NULL;
         int status = 1;
         int args = ac - optind;
         if (args == 1 ||
-            (args >= 3 && !qxqub_format(av[optind], av[optind + 1], av + optind + 2, qxl->fmode)))
-            status = qxqub_run(av[optind], (defmod & O_RDWR) != 0, lcmd, read_qubide_command);
-        else if (args < 3)
+            (args >= 3 && !qxqub_format(av[optind], av[optind + 1], av + optind + 2, qxl->fmode))) {
+            session = qxqub_open(av[optind], (defmod & O_RDWR) != 0);
+            if (session)
+                status = run_commands(qxl, &session, lcmd);
+        } else if (args < 3) {
             fputs("Use a QubIDE image path or give IMAGE SIZE_MIB LABEL to create one\n", stderr);
+        }
+        qxqub_close(session);
         free(lcmd);
         free(qxl);
         return status;
@@ -2776,81 +2881,21 @@ int main (int ac, char **av)
         }
     }
 
-    qxl->mode |= defmod;
-
     if (ac - optind > 2)
     {
 	qformat (qxl, 0, av + optind);
     }
 
-    if ((openqxl (qxl, fn)) != -1)
-    {
-	char cmd[LINSIZ];
-	char *pcmd, *ptr;
-
-	while (1)
-	{
-	    JTBL *j;
-	    char **args;
-
-            if(lcmd)
-            {
-#ifndef HAVE_LIBREADLINE
-                pcmd = strcpy(cmd, lcmd);
-#else  
-                pcmd = lcmd;
-#endif
-            }
-            else if((pcmd = READLINE ("> ", cmd)) == NULL)
-            {
-                break;
-            }
-
-	    if ((ptr = strchr (pcmd, '#')))
-		*ptr = 0;
-
-	    ptr = pcmd + strspn (pcmd, "\t ");
-
-	    for (j = jtbl; j->name; j++)
-	    {
-		int n = strlen (j->name);
-		if (memcmp (ptr, j->name, n) == 0)
-		{
-		    strim (ptr);
-		    while ((u_char) *(ptr + n) > ' ')
-			n++;
-		    n += strspn (ptr + n, "\t ");
-		    if (qxl->fd <= 0 && j->flag & QX_OPEN)
-		    {
-			fputs ("That requires an open QXL_FILE\n", stderr);
-		    }
-		    else
-		    {
-			args = openout (qxl, ptr + n, j->flag);
-			if ((j->func) (qxl, j->flag, args))
-			{
-			    fputs ("Invalid argument(s)\n", stderr);
-			}
-			closeout (qxl, args);
-		    }
-		    break;
-		}
-	    }
-	    if (*pcmd && j->name == NULL)
-	    {
-		fprintf (stdout, "Invalid command %s\n", pcmd);
-	    }
-	    FREECMD (cmd, pcmd);
-            if(lcmd) break;
-	}
-	if(!lcmd && isatty(fileno(stdout)))
-            fputs ("quit\n", stdout);
-    }
-    else
-    {
+    int status = 0;
+    if (openqxl(qxl, fn) != -1) {
+        status = run_commands(qxl, NULL, lcmd);
+        if (qxl->fd >= 0)
+            close(qxl->fd);
+    } else {
         ShowCmdHelp();
-        return 1;   /* failed to open the file/partition */
+        status = 1;
     }
-
-    return 0;
+    free(lcmd);
+    free(qxl);
+    return status;
 }
