@@ -2645,6 +2645,7 @@ static void ShowCmdHelp()
     {
         "Usage: qxltool [-q] [-W] [-w] [-h] [-c COMMAND] [IMAGE[#PARTITION]] [params]",
         "WIN access is the default. Use -q with an image path for QubIDE access.",
+        "To create a QubIDE image, use: qxltool -q -w IMAGE SIZE_MIB LABEL",
         "",
         "For WIN access, the QXL_FILE environment variable supplies the default image path.",
         "",
@@ -2736,10 +2737,12 @@ int main (int ac, char **av)
 
     if (qubide) {
         int status = 1;
-        if (ac - optind != 1)
-            fputs("QubIDE mode requires one image path with an optional #PARTITION suffix\n", stderr);
-        else
+        int args = ac - optind;
+        if (args == 1 ||
+            (args >= 3 && !qxqub_format(av[optind], av[optind + 1], av + optind + 2, qxl->fmode)))
             status = qxqub_run(av[optind], (defmod & O_RDWR) != 0, lcmd, read_qubide_command);
+        else if (args < 3)
+            fputs("Use a QubIDE image path or give IMAGE SIZE_MIB LABEL to create one\n", stderr);
         free(lcmd);
         free(qxl);
         return status;

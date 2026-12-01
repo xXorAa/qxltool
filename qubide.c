@@ -12,6 +12,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -22,6 +23,10 @@
 
 #include "qubide.h"
 #include "q40card.h"
+
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
 enum {
     SECTOR = 512, FAT_OFFSET = 0x100, DIR_SIZE = 64, MAX_NAME = 36,
@@ -87,6 +92,22 @@ static unsigned partition_offset(unsigned slot)
     return 0x30 + 4 * (slot - 1) + (slot > 8 ? 0x10 : 0);
 }
 
+static int lock_image(FILE *fp)
+{
+#ifdef F_SETLK
+    struct flock lock = {0};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    if (fcntl(fileno(fp), F_SETLK, &lock) < 0) {
+        perror("Cannot lock QubIDE image for writing");
+        return -1;
+    }
+#else
+    (void)fp;
+#endif
+    return 0;
+}
+
 static int open_image(struct image *disk, const char *path)
 {
     const char *suffix = strrchr(path, '#');
@@ -121,17 +142,8 @@ static int open_image(struct image *disk, const char *path)
         fputs("Cannot configure QubIDE image for writing\n", stderr);
         return -1;
     }
-#ifdef F_SETLK
-    if (disk->writable) {
-        struct flock lock = {0};
-        lock.l_type = F_WRLCK;
-        lock.l_whence = SEEK_SET;
-        if (fcntl(fileno(disk->fp), F_SETLK, &lock) < 0) {
-            perror("Cannot lock QubIDE image for writing");
-            return -1;
-        }
-    }
-#endif
+    if (disk->writable && lock_image(disk->fp))
+        return -1;
 
     if (read_image(disk, 0, disk->disk_header, SECTOR))
         goto invalid;
@@ -403,6 +415,125 @@ static int sync_image(struct image *disk)
 #else
     return fsync(fileno(disk->fp));
 #endif
+}
+
+int qxqub_format(const char *path, const char *size, char *const *labels, int force)
+{
+    enum { MAX_MIB = 256, HEADS = 16, TRACK_SECTORS = 32, LABEL_SIZE = 10 };
+    const unsigned cylinder_sectors = HEADS * TRACK_SECTORS;
+    const char *error = "Cannot format QubIDE image";
+    char *end;
+    unsigned long mib = strtoul(size, &end, 10);
+    struct image disk = {.swapped = 1};
+    unsigned char empty_dir[DIR_SIZE] = {0};
+    struct stat st;
+    int result = -1;
+
+    if (!isdigit((unsigned char)size[0]) || *end || mib < 1 || mib > MAX_MIB) {
+        fprintf(stderr, "QubIDE size must be an integer from 1 to %d MiB\n", MAX_MIB);
+        return -1;
+    }
+    if (!*path || strchr(path, '#') || !labels[0] || !*labels[0]) {
+        fputs("QubIDE creation requires an image path and a volume label\n", stderr);
+        return -1;
+    }
+
+    unsigned sectors = mib * (1024 * 1024 / SECTOR);
+    unsigned spb = 1;
+    while (sectors / spb > UINT16_MAX)
+        spb *= 2;
+    disk.total = sectors / spb;
+    disk.block_size = spb * SECTOR;
+
+    size_t map_bytes = FAT_OFFSET + 4 * disk.total;
+    disk.mapping = (map_bytes + disk.block_size - 1) / disk.block_size;
+    unsigned char *map = calloc(1, map_bytes);
+    if (!map) {
+        perror("QubIDE allocation map");
+        return -1;
+    }
+    memcpy(map, "QLW1", 4);
+    memset(map + 4, ' ', LABEL_SIZE);
+    size_t remaining = LABEL_SIZE;
+    for (size_t i = 0; labels[i] && remaining; i++) {
+        if (i)
+            remaining--;
+        size_t len = strlen(labels[i]);
+        if (len > remaining)
+            len = remaining;
+        memcpy(map + 4 + LABEL_SIZE - remaining, labels[i], len);
+        remaining -= len;
+    }
+    put_word(map + 0x0e, 0xa55a);
+    put_word(map + 0x14, disk.total - disk.mapping - 2);
+    put_word(map + 0x16, disk.total);
+    put_word(map + 0x18, disk.total);
+    put_word(map + 0x1a, TRACK_SECTORS);
+    put_word(map + 0x1c, cylinder_sectors);
+    put_word(map + 0x1e, sectors / cylinder_sectors);
+    put_word(map + 0x20, spb);
+    put_word(map + 0x22, disk.mapping);
+    map[0x2a] = HEADS;
+    map[0x2b] = PARTITIONS;
+    put_word(map + partition_offset(1), disk.mapping);
+    put_word(map + 0x5a, sectors / cylinder_sectors);
+
+    unsigned char *fat = map + FAT_OFFSET;
+    memset(fat, 0xff, 4 * disk.total);
+    for (unsigned i = 0; i < disk.mapping; i++) {
+        put_word(fat + 4 * i, 0xfeff);
+        put_word(fat + 4 * i + 2, i);
+    }
+    put_longword(fat + 4 * disk.mapping, 0);
+    put_longword(fat + 4 * (disk.mapping + 1), 0x00010000);
+    /* format_asm initializes both the root and trashcan with this header. */
+    put_longword(empty_dir, DIR_SIZE);
+    empty_dir[5] = DIRECTORY;
+
+    int fd = open(path, O_RDWR | O_BINARY | O_CREAT | O_EXCL, 0666);
+    int created = fd >= 0;
+    if (fd < 0 && force && errno == EEXIST) {
+        int flags = O_RDWR | O_BINARY;
+#ifdef O_NOFOLLOW
+        flags |= O_NOFOLLOW;
+#endif
+        fd = open(path, flags);
+    }
+    if (fd < 0) {
+        perror(path);
+        goto done;
+    }
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "%s: QubIDE creation requires a regular image file\n", path);
+        close(fd);
+        goto done;
+    }
+    disk.fp = fdopen(fd, "r+b");
+    if (!disk.fp) {
+        perror(path);
+        close(fd);
+        goto done;
+    }
+    if (lock_image(disk.fp))
+        goto done;
+    if ((!created && ftruncate(fd, 0)) || ftruncate(fd, (off_t)sectors * SECTOR) ||
+        write_image(&disk, (uint64_t)disk.mapping * disk.block_size, empty_dir, DIR_SIZE) ||
+        write_image(&disk, (uint64_t)(disk.mapping + 1) * disk.block_size, empty_dir, DIR_SIZE) ||
+        write_image(&disk, 0, map, map_bytes) || sync_image(&disk)) {
+        perror(error);
+        goto done;
+    }
+    result = 0;
+
+done:
+    if (disk.fp && fclose(disk.fp) && !result) {
+        perror(error);
+        result = -1;
+    }
+    if (created && result)
+        unlink(path);
+    free(map);
+    return result;
 }
 
 static int writable_volume(struct image *disk, const struct stat *image_stat)
